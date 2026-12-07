@@ -25,7 +25,8 @@ public class HyperStatusHook implements IXposedHookLoadPackage {
     private static volatile Set<String> targets = new HashSet<>();
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if ("com.hyperstatus".equals(lpparam.packageName)) return;
+        if ("com.hyperstatus".equals(lpparam.packageName)
+                || "com.android.systemui".equals(lpparam.packageName)) return;
         try {
             XposedBridge.hookAllMethods(Activity.class, "onResume", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
