@@ -21,6 +21,7 @@ public class HyperStatusHook implements IXposedHookLoadPackage {
     private static final String AUTHORITY = "com.hyperstatus.config";
     private static volatile long cacheAt = 0;
     private static volatile boolean masterEnabled = false;
+    private static volatile boolean providerOk = false;
     private static volatile Set<String> targets = new HashSet<>();
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -31,6 +32,7 @@ public class HyperStatusHook implements IXposedHookLoadPackage {
                     Activity activity = (Activity) param.thisObject;
                     if (activity == null || activity.isFinishing()) return;
                     if (!isTarget(activity)) return;
+                    XposedBridge.log("HyperStatus: apply to " + activity.getPackageName());
                     activity.getWindow().getDecorView().post(() -> applyImmersive(activity.getWindow()));
                 }
             });
@@ -49,10 +51,18 @@ public class HyperStatusHook implements IXposedHookLoadPackage {
                     masterEnabled = b.getBoolean("enabled", false);
                     ArrayList<String> list = b.getStringArrayList("packages");
                     targets = new HashSet<>(list == null ? new ArrayList<>() : list);
+                    providerOk = true;
                     cacheAt = now;
+                } else {
+                    providerOk = false;
                 }
-            } catch (Throwable ignored) { return false; }
+            } catch (Throwable t) {
+                providerOk = false;
+                XposedBridge.log("HyperStatus: provider read failed " + t);
+            }
         }
+        // 读不到配置时（Android 11+ 包可见性限制），以 LSPosed 作用域为准：作用域内的应用都生效
+        if (!providerOk) return true;
         return masterEnabled && targets.contains(a.getPackageName());
     }
 
