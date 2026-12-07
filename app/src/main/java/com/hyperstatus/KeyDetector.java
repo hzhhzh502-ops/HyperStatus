@@ -3,7 +3,6 @@ package com.hyperstatus;
 import android.content.Context;
 import android.content.Intent;
 import android.os.PowerManager;
-import android.os.UserHandle;
 import android.view.KeyEvent;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -89,7 +88,7 @@ public class KeyDetector {
                 Intent i = new Intent(RecordService.ACTION);
                 i.setPackage("com.android.systemui");
                 i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                ctx.sendBroadcastAsUser(i, UserHandle.ALL);
+                ctx.sendBroadcast(i);
                 XposedBridge.log(TAG + "toggle broadcast sent");
             } catch (Throwable t) {
                 XposedBridge.log(TAG + "broadcast failed " + t);
