@@ -128,4 +128,139 @@ public class LockRecordHook implements IXposedHookLoadPackage {
     }
 
     private static void sendToggle(final Context ctx) {
-       
+        new Thread(() -> {
+            try {
+                Intent i = new Intent(ACTION_TOGGLE);
+                i.setPackage("com.android.systemui");
+                i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                ctx.sendBroadcastAsUser(i, UserHandle.ALL);
+                XposedBridge.log(TAG + "toggle broadcast sent");
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "broadcast failed " + t);
+            }
+        }).start();
+    }
+
+    // ---------------- SystemUI：接收指令并录音 ----------------
+
+    private void hookSystemUi() {
+        XposedBridge.log(TAG + "loaded in SystemUI");
+        try {
+            XposedHelpers.findAndHookMethod(Application.class, "onCreate", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    registerReceiver((Context) param.thisObject);
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "Application.onCreate hook failed " + t);
+        }
+    }
+
+    private static synchronized void registerReceiver(final Context app) {
+        if (receiverRegistered) return;
+        try {
+            BroadcastReceiver rcv = new BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent intent) {
+                    XposedBridge.log(TAG + "toggle received in SystemUI");
+                    new Thread(() -> toggle(app)).start();
+                }
+            };
+            IntentFilter f = new IntentFilter(ACTION_TOGGLE);
+            if (Build.VERSION.SDK_INT >= 33) {
+                app.registerReceiver(rcv, f, PERMISSION, null, Context.RECEIVER_EXPORTED);
+            } else {
+                app.registerReceiver(rcv, f, PERMISSION, null);
+            }
+            receiverRegistered = true;
+            XposedBridge.log(TAG + "receiver registered in SystemUI");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "register receiver failed " + t);
+        }
+    }
+
+    private static void toggle(Context ctx) {
+        synchronized (LOCK) {
+            if (recording) stopRecording(ctx); else startRecording(ctx);
+        }
+    }
+
+    private static void startRecording(Context ctx) {
+        ContentResolver cr = ctx.getContentResolver();
+        Uri uri = null;
+        ParcelFileDescriptor p = null;
+        MediaRecorder r = null;
+        try {
+            String name = "Rec_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".m4a";
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, "audio/mp4");
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, "Recordings/HyperRecorder");
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            uri = cr.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) throw new IllegalStateException("MediaStore insert returned null");
+            p = cr.openFileDescriptor(uri, "w");
+            if (p == null) throw new IllegalStateException("openFileDescriptor returned null");
+
+            r = Build.VERSION.SDK_INT >= 31 ? new MediaRecorder(ctx) : new MediaRecorder();
+            r.setAudioSource(MediaRecorder.AudioSource.MIC);
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            r.setAudioEncodingBitRate(128000);
+            r.setAudioSamplingRate(44100);
+            r.setOutputFile(p.getFileDescriptor());
+            r.prepare();
+            r.start();
+
+            recorder = r;
+            pfd = p;
+            outUri = uri;
+            recording = true;
+            XposedBridge.log(TAG + "recording started: " + name);
+            vibrate(ctx, new long[]{0, 60});
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "start failed " + t);
+            try { if (r != null) r.release(); } catch (Throwable ignored) {}
+            try { if (p != null) p.close(); } catch (Throwable ignored) {}
+            try { if (uri != null) cr.delete(uri, null, null); } catch (Throwable ignored) {}
+            recording = false;
+            vibrate(ctx, new long[]{0, 300});
+        }
+    }
+
+    private static void stopRecording(Context ctx) {
+        ContentResolver cr = ctx.getContentResolver();
+        boolean ok = true;
+        try {
+            recorder.stop();
+        } catch (Throwable t) {
+            ok = false;
+            XposedBridge.log(TAG + "stop failed " + t);
+        }
+        try { recorder.release(); } catch (Throwable ignored) {}
+        try { pfd.close(); } catch (Throwable ignored) {}
+        try {
+            if (ok) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                cr.update(outUri, cv, null, null);
+            } else {
+                cr.delete(outUri, null, null);
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "finalize failed " + t);
+        }
+        XposedBridge.log(TAG + "recording stopped, saved=" + ok);
+        recorder = null;
+        pfd = null;
+        outUri = null;
+        recording = false;
+        vibrate(ctx, new long[]{0, 60, 80, 60});
+    }
+
+    private static void vibrate(Context ctx, long[] pattern) {
+        try {
+            Vibrator vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib != null) vib.vibrate(VibrationEffect.createWaveform(pattern, -1));
+        } catch (Throwable ignored) {}
+    }
+}
